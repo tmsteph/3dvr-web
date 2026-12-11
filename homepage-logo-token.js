@@ -20,6 +20,10 @@
   const MANUAL_TARGET_RETURN = 0.1;
   const MANUAL_CURRENT_RETURN = 0.18;
   const FULL_TURN = Math.PI * 2;
+  const KEY_SPIN_MAX_VELOCITY = 0.0042;
+  const KEY_SPIN_RAMP_MS = 150;
+  const KEY_TILT_MAX = 0.9;
+  const KEY_TILT_RATE = 0.0035;
 
   const COMBO_WINDOW_MS = 2300;
   const COMBO_POWERUP_AT = 5;
@@ -75,7 +79,12 @@
     halo: null,
     glint: null,
     currentScale: 1,
-    targetScale: 1
+    targetScale: 1,
+    keysDown: new Set(),
+    keyTiltX: null,
+    keyLastTimestamp: 0,
+    heroInView: true,
+    pointerOverRoot: false
   };
 
   function clamp(value, min, max) {
@@ -637,6 +646,7 @@
   function animate(timestamp = 0) {
     state.frame = window.requestAnimationFrame(animate);
     updateIdleSpin(timestamp);
+    updateKeyboard(timestamp);
 
     if (!state.dragging) {
       settleFrontFlipAxis();
@@ -644,7 +654,8 @@
         Math.abs(state.spinVelocityX) >= FRONT_FLIP_SETTLE_VELOCITY
           ? ACTIVE_FRONT_FLIP_TARGET_RETURN
           : MANUAL_X_TARGET_RETURN;
-      state.targetX += (state.restX - state.targetX) * xTargetReturn;
+      const xRest = state.keyTiltX !== null ? state.keyTiltX : state.restX;
+      state.targetX += (xRest - state.targetX) * xTargetReturn;
       state.targetY += (state.restY - state.targetY) * MANUAL_TARGET_RETURN;
       state.targetZ += (state.restZ - state.targetZ) * MANUAL_TARGET_RETURN;
       state.targetScale += (1 - state.targetScale) * 0.08;
@@ -761,25 +772,105 @@
     }
   }
 
-  function setupKeyboard() {
-    root.addEventListener('keydown', event => {
-      const step = 0.22;
-      if (event.key === 'ArrowLeft') state.targetY -= step;
-      else if (event.key === 'ArrowRight') state.targetY += step;
-      else if (event.key === 'ArrowUp') state.targetX -= step;
-      else if (event.key === 'ArrowDown') state.targetX += step;
-      else if (event.key === 'Enter' || event.key === ' ') {
-        stimulateTap();
-      } else return;
+  const ARROW_KEYS = ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'];
 
+  function isFormTarget(target) {
+    if (!target || target === root || target === canvas) return false;
+    if (target.isContentEditable) return true;
+    return ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);
+  }
+
+  function keyboardCanSteer(event) {
+    if (event.metaKey || event.ctrlKey || event.altKey) return false;
+    if (isFormTarget(event.target)) return false;
+    if (!state.heroInView) return false;
+    if (state.pointerOverRoot) return true;
+    const active = document.activeElement;
+    return (
+      !active ||
+      active === document.body ||
+      active === root ||
+      root.contains(active)
+    );
+  }
+
+  function setupKeyboard() {
+    window.addEventListener('keydown', event => {
+      if (!ARROW_KEYS.includes(event.key)) return;
+      if (!keyboardCanSteer(event)) return;
+      state.keysDown.add(event.key);
       event.preventDefault();
     });
 
-    root.addEventListener('keyup', () => {
-      state.targetX = state.restX;
-      state.targetY = state.restY;
-      state.targetZ = state.restZ;
+    window.addEventListener('keyup', event => {
+      state.keysDown.delete(event.key);
     });
+
+    window.addEventListener('blur', () => {
+      state.keysDown.clear();
+    });
+
+    root.addEventListener('keydown', event => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        stimulateTap();
+        event.preventDefault();
+      }
+    });
+
+    root.addEventListener('pointerenter', () => {
+      state.pointerOverRoot = true;
+    });
+    root.addEventListener('pointerleave', () => {
+      state.pointerOverRoot = false;
+    });
+
+    if ('IntersectionObserver' in window) {
+      const observer = new IntersectionObserver(
+        entries => {
+          state.heroInView = entries[0].isIntersecting;
+          if (!state.heroInView) state.keysDown.clear();
+        },
+        { threshold: 0.25 }
+      );
+      observer.observe(root);
+    }
+  }
+
+  function updateKeyboard(timestamp) {
+    if (!state.keyLastTimestamp) {
+      state.keyLastTimestamp = timestamp;
+      return;
+    }
+    const elapsed = Math.min(timestamp - state.keyLastTimestamp, 100);
+    state.keyLastTimestamp = timestamp;
+    if (elapsed <= 0) return;
+
+    const keys = state.keysDown;
+    const horizontal =
+      (keys.has('ArrowRight') ? 1 : 0) - (keys.has('ArrowLeft') ? 1 : 0);
+    if (horizontal !== 0) {
+      const targetVelocity = horizontal * KEY_SPIN_MAX_VELOCITY;
+      const ramp = 1 - Math.exp(-elapsed / KEY_SPIN_RAMP_MS);
+      state.spinVelocityY += (targetVelocity - state.spinVelocityY) * ramp;
+    }
+
+    const vertical =
+      (keys.has('ArrowDown') ? 1 : 0) - (keys.has('ArrowUp') ? 1 : 0);
+    if (vertical !== 0) {
+      const current = state.keyTiltX === null ? state.restX : state.keyTiltX;
+      state.keyTiltX = clamp(
+        current + vertical * KEY_TILT_RATE * elapsed,
+        -KEY_TILT_MAX,
+        KEY_TILT_MAX
+      );
+    } else if (state.keyTiltX !== null) {
+      const step = KEY_TILT_RATE * elapsed;
+      if (Math.abs(state.keyTiltX - state.restX) <= step) {
+        state.keyTiltX = null;
+      } else {
+        state.keyTiltX -= Math.sign(state.keyTiltX - state.restX) * step;
+      }
+    }
   }
 
   function setupInteraction() {
