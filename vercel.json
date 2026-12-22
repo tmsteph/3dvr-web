@@ -90,5 +90,27 @@
         }
       ]
     }
+  ],
+  "redirects": [
+    {
+      "source": "/danny",
+      "destination": "https://danny.3dvr.tech/",
+      "permanent": false
+    },
+    {
+      "source": "/danny/",
+      "destination": "https://danny.3dvr.tech/",
+      "permanent": false
+    },
+    {
+      "source": "/esai",
+      "destination": "https://esai.3dvr.tech/",
+      "permanent": false
+    },
+    {
+      "source": "/esai/",
+      "destination": "https://esai.3dvr.tech/",
+      "permanent": false
+    }
   ]
 }
